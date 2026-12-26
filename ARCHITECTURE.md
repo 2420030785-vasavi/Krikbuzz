@@ -71,7 +71,7 @@ When a fan reconnects to `/ws?matchId=demo&since=42`:
 1. **Deterministic facts first (`src/qa.js`)**: Questions about score, run rate, wickets, top scorer, best bowler, player stats, overs, boundaries, extras, dismissals, and leaderboard are computed directly from stored `kb_balls` rows using `computeScorecard()`.
 2. **Explicit refusal guardrails**: Out-of-scope questions (`weather`, `stadium`, `umpire`, `toss`, `ball speed`, `who will win`, real-world players not in the match, general trivia) return an explicit refusal without calling the LLM.
 3. **Numeric verification on LLM outputs**: Whenever the optional LLM is invoked (for commentary enhancement or open-ended match questions), `containsOnlyAllowedNumbers()` checks every number in the AI text against the JSON facts supplied to the prompt. Any invented number rejects the reply and keeps the safe template/refusal.
-4. **Non-blocking & fault-tolerant (`src/llm.js`)**: Live balls broadcast *before* the AI call runs. Timeouts (3.5–4s), max-2 concurrency, and a 30-second cooldown circuit breaker on HTTP `429`/`5xx` keep the live feed fast even if the AI provider is down.
+4. **Non-blocking & fault-tolerant (`src/llm.js`)**: Defaults to Groq `openai/gpt-oss-20b` with `reasoning_effort: "low"` and enough `max_completion_tokens` headroom (256 moderation / 320 commentary / 512 Q&A) so reasoning tokens never starve `message.content`. Live balls broadcast *before* the AI call runs. Timeouts (4–5s), max-1 concurrent commentary call, 10s minimum commentary interval, RPM/RPD caps, and a 30-second cooldown circuit breaker on HTTP `429`/`5xx` keep the live feed fast even if the AI provider is down.
 
 ## Trade-offs
 

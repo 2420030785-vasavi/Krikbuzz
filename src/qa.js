@@ -307,7 +307,7 @@ async function askMatch(question, context) {
     `Question: ${question}`,
   ].join('\n');
 
-  const raw = await llm.callLLM(prompt, { maxTokens: 120, timeoutMs: 4000 });
+  const raw = await llm.callLLM(prompt, { maxTokens: 512, timeoutMs: 5000, kind: 'qa' });
   if (!raw || /CANNOT_ANSWER/i.test(raw)) {
     return { answer: REFUSAL_MESSAGE, source: 'refusal', refused: true };
   }

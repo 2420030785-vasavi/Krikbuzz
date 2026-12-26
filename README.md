@@ -80,7 +80,7 @@ node tests/ws-load.js https://your-live-url.onrender.com   # verify live deploym
      - `NODE_ENV` = `production`
      - `ADMIN_EMAIL` = `admin@krikbuzz.live`
      - `ADMIN_PASSWORD` = a strong password of your choice
-     - `GROQ_API_KEY` (or `GEMINI_API_KEY`) = optional free API key for live AI commentary/moderation
+     - `GROQ_API_KEY` = optional free key for live AI commentary/moderation (`GROQ_MODEL=openai/gpt-oss-20b`, configured with `reasoning_effort: "low"` and generous `max_completion_tokens`)
    - Click **Create Web Service**.
 4. **Verify live:**
    - Visit `https://your-app.onrender.com/api/health` → `{"status":"ok","db":"postgres"}`.

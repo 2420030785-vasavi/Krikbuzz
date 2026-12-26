@@ -73,9 +73,11 @@ const ABUSIVE_PATTERNS = [
   /\b(madarchod|bhenchod|chutiya|harami|kamina|bc\s+mc|mc\s+bc|gaandu)\b/i,
 ];
 
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
+
 function getProvider() {
   if (process.env.GROQ_API_KEY) {
-    return { name: 'groq', model: process.env.GROQ_MODEL || 'llama-3.1-8b-instant' };
+    return { name: 'groq', model: process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL };
   }
   if (process.env.GEMINI_API_KEY) {
     return { name: 'gemini', model: process.env.GEMINI_MODEL || 'gemini-2.0-flash' };
@@ -83,11 +85,15 @@ function getProvider() {
   return null;
 }
 
+function isGroqReasoningModel(model) {
+  return /^(openai\/gpt-oss-|qwen\/qwen3)/i.test(String(model || ''));
+}
+
 function isAvailable() {
   return Boolean(getProvider()) && Date.now() >= cooldownUntil;
 }
 
-async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000, kind = 'general' } = {}) {
+async function callLLM(prompt, { maxTokens = 320, timeoutMs = 4500, kind = 'general' } = {}) {
   const provider = getProvider();
   if (!provider || !canConsumeQuota(kind)) return null;
   recordQuotaUse(kind);
@@ -95,6 +101,15 @@ async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000, kind = 'gener
   try {
     let res;
     if (provider.name === 'groq') {
+      const payload = {
+        model: provider.model,
+        max_completion_tokens: maxTokens,
+        temperature: 0.2,
+        messages: [{ role: 'user', content: prompt }],
+      };
+      if (isGroqReasoningModel(provider.model)) {
+        payload.reasoning_effort = 'low';
+      }
       res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         signal: AbortSignal.timeout(timeoutMs),
@@ -102,12 +117,7 @@ async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000, kind = 'gener
           authorization: `Bearer ${process.env.GROQ_API_KEY}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({
-          model: provider.model,
-          max_tokens: maxTokens,
-          temperature: 0.2,
-          messages: [{ role: 'user', content: prompt }],
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.status === 429 || res.status >= 500) {
         applyRetryAfter(res, 30_000);
@@ -171,7 +181,7 @@ async function moderateMessage(text) {
     `Message: ${JSON.stringify(text)}`,
   ].join('\n');
 
-  const verdict = await callLLM(prompt, { maxTokens: 10, timeoutMs: 2500, kind: 'moderation' });
+  const verdict = await callLLM(prompt, { maxTokens: 256, timeoutMs: 4000, kind: 'moderation' });
   if (verdict && /^block/i.test(verdict.trim())) {
     return { safe: false, reason: 'Message flagged as abusive by moderation.', source: 'ai' };
   }
@@ -215,7 +225,7 @@ async function generateCommentary(ball) {
       `Facts: ${JSON.stringify(factPayload)}`,
     ].join('\n');
 
-    const line = await callLLM(prompt, { maxTokens: 60, timeoutMs: 3500, kind: 'commentary' });
+    const line = await callLLM(prompt, { maxTokens: 320, timeoutMs: 4500, kind: 'commentary' });
     if (!line) return null;
 
     const cleaned = line.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
@@ -245,7 +255,9 @@ async function generateCommentary(ball) {
 }
 
 module.exports = {
+  DEFAULT_GROQ_MODEL,
   getProvider,
+  isGroqReasoningModel,
   isAvailable,
   getQuotaStatus,
   callLLM,

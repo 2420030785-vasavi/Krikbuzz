@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createInitialState, stepMatch, buildPublicMatch } = require('../src/engine');
 const { answerFromFacts, REFUSAL_MESSAGE } = require('../src/qa');
-const { ruleModerate, containsOnlyAllowedNumbers } = require('../src/llm');
+const { ruleModerate, containsOnlyAllowedNumbers, getProvider, callLLM } = require('../src/llm');
 
 function sampleMatch() {
   let s = createInitialState();
@@ -82,4 +82,47 @@ test('containsOnlyAllowedNumbers catches hallucinated stats', () => {
   const allowed = new Set(['18', '1', '4', '6', '1.1', '15.4']);
   assert.equal(containsOnlyAllowedNumbers('Score is 18/1 with a 6 off over 1.1', allowed), true);
   assert.equal(containsOnlyAllowedNumbers('That flew 105 metres into the crowd!', allowed), false);
+});
+
+test('Groq defaults to openai/gpt-oss-20b with low reasoning_effort and max_completion_tokens', async () => {
+  const prevKey = process.env.GROQ_API_KEY;
+  const prevModel = process.env.GROQ_MODEL;
+  const prevFetch = global.fetch;
+  try {
+    process.env.GROQ_API_KEY = 'dummy-test-placeholder';
+    delete process.env.GROQ_MODEL;
+    assert.deepEqual(getProvider(), { name: 'groq', model: 'openai/gpt-oss-20b' });
+
+    let sentBody = null;
+    global.fetch = async (_url, opts) => {
+      sentBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'ALLOW' } }] }),
+      };
+    };
+
+    const reply = await callLLM('Test prompt', { maxTokens: 256, kind: 'moderation' });
+    assert.equal(reply, 'ALLOW');
+    assert.equal(sentBody.model, 'openai/gpt-oss-20b');
+    assert.equal(sentBody.reasoning_effort, 'low');
+    assert.equal(sentBody.max_completion_tokens, 256);
+    assert.equal(sentBody.max_tokens, undefined);
+
+    // Empty content (e.g., if reasoning truncated output) safely returns null
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: '   ', reasoning: 'thinking...' } }] }),
+    });
+    const emptyReply = await callLLM('Test empty', { maxTokens: 256, kind: 'moderation' });
+    assert.equal(emptyReply, null);
+  } finally {
+    global.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevKey;
+    if (prevModel === undefined) delete process.env.GROQ_MODEL;
+    else process.env.GROQ_MODEL = prevModel;
+  }
 });
