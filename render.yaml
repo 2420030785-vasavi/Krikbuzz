@@ -11,6 +11,16 @@ services:
         value: production
       - key: BALL_INTERVAL_MS
         value: "2500"
+      - key: BALL_RETENTION_COUNT
+        value: "2000"
+      - key: CHAT_RETENTION_COUNT
+        value: "500"
+      - key: AI_COMMENTARY_MIN_INTERVAL_MS
+        value: "10000"
+      - key: AI_MAX_RPM
+        value: "20"
+      - key: AI_MAX_RPD
+        value: "10000"
       - key: DATABASE_URL
         sync: false
       - key: ADMIN_EMAIL
@@ -19,5 +29,5 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.1-8b-instant

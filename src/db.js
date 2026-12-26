@@ -528,23 +528,71 @@ class Database {
     return Number(row?.total_runs || 0);
   }
 
-  async pruneOldBalls(matchId, currentInnings, keepCount = 3000) {
+  async pruneOldBalls(matchId, currentInnings, keepCount = 2000, keepChat = 500) {
     const row = this.driver === 'postgres'
       ? (await this.pool.query('SELECT MAX(seq) AS max_seq FROM kb_balls WHERE match_id = $1', [matchId])).rows[0]
       : this.sqlite.prepare('SELECT MAX(seq) AS max_seq FROM kb_balls WHERE match_id = ?').get(matchId);
     const maxSeq = Number(row?.max_seq || 0);
     const cutoff = maxSeq - keepCount;
-    if (cutoff <= 0) return;
+    let deletedBalls = 0;
+    if (cutoff > 0) {
+      if (this.driver === 'postgres') {
+        // Never delete balls from current innings OR any over with pending predictions
+        const res = await this.pool.query(
+          `DELETE FROM kb_balls b
+           WHERE b.match_id = $1
+             AND b.seq <= $2
+             AND b.innings < $3
+             AND NOT EXISTS (
+               SELECT 1 FROM kb_predictions p
+               WHERE p.match_id = b.match_id
+                 AND p.innings = b.innings
+                 AND p.over_no = b.over_no
+                 AND p.status = 'pending'
+             )`,
+          [matchId, cutoff, currentInnings],
+        );
+        deletedBalls = Number(res.rowCount || 0);
+      } else {
+        const res = this.sqlite.prepare(
+          `DELETE FROM kb_balls
+           WHERE match_id = ?
+             AND seq <= ?
+             AND innings < ?
+             AND NOT EXISTS (
+               SELECT 1 FROM kb_predictions p
+               WHERE p.match_id = kb_balls.match_id
+                 AND p.innings = kb_balls.innings
+                 AND p.over_no = kb_balls.over_no
+                 AND p.status = 'pending'
+             )`,
+        ).run(matchId, cutoff, currentInnings);
+        deletedBalls = Number(res.changes || 0);
+      }
+    }
+
+    // Keep chat bounded and remove expired sessions
     if (this.driver === 'postgres') {
       await this.pool.query(
-        'DELETE FROM kb_balls WHERE match_id = $1 AND seq <= $2 AND innings < $3',
-        [matchId, cutoff, currentInnings],
+        `DELETE FROM kb_chat_messages
+         WHERE match_id = $1
+           AND id NOT IN (
+             SELECT id FROM kb_chat_messages WHERE match_id = $1 ORDER BY id DESC LIMIT $2
+           )`,
+        [matchId, keepChat],
       );
+      await this.pool.query('DELETE FROM kb_sessions WHERE expires_at <= NOW()');
     } else {
       this.sqlite.prepare(
-        'DELETE FROM kb_balls WHERE match_id = ? AND seq <= ? AND innings < ?',
-      ).run(matchId, cutoff, currentInnings);
+        `DELETE FROM kb_chat_messages
+         WHERE match_id = ?
+           AND id NOT IN (
+             SELECT id FROM kb_chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT ?
+           )`,
+      ).run(matchId, matchId, keepChat);
+      this.sqlite.prepare('DELETE FROM kb_sessions WHERE expires_at <= ?').run(new Date().toISOString());
     }
+    return deletedBalls;
   }
 
   // ---- Predictions ----

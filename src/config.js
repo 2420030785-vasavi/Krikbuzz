@@ -79,4 +79,7 @@ module.exports = {
   AUTH_RATE_LIMIT: 20,
   AUTH_RATE_WINDOW_MS: 60_000,
   MAX_REPLAY_BALLS: 5000,
+  BALL_RETENTION_COUNT: Math.max(200, Number(process.env.BALL_RETENTION_COUNT) || 2000),
+  CHAT_RETENTION_COUNT: Math.max(50, Number(process.env.CHAT_RETENTION_COUNT) || 500),
+  PRUNE_EVERY_BALLS: Math.max(10, Number(process.env.PRUNE_EVERY_BALLS) || 50),
 };

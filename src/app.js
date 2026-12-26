@@ -212,9 +212,14 @@ function createApp(options = {}) {
         });
       }
 
-      // Periodically keep DB lean on long-running cloud tiers
-      if (ball.seq % 100 === 0) {
-        db.pruneOldBalls(matchId, nextState.innings, 3000).catch(() => {});
+      // Periodically keep DB lean on free cloud tiers (never prunes current innings or pending prediction overs)
+      if (ball.seq % config.PRUNE_EVERY_BALLS === 0) {
+        db.pruneOldBalls(
+          matchId,
+          nextState.innings,
+          config.BALL_RETENTION_COUNT,
+          config.CHAT_RETENTION_COUNT,
+        ).catch(() => {});
       }
 
       // Non-blocking AI commentary upgrade (never delays the live feed!)
@@ -242,7 +247,12 @@ function createApp(options = {}) {
   app.get('/api/health', async (req, res) => {
     try {
       await db.ping();
-      return res.json({ status: 'ok', db: db.getDriver(), uptime: Math.floor(process.uptime()) });
+      return res.json({
+        status: 'ok',
+        db: db.getDriver(),
+        ai: llm.getProvider()?.name || 'disabled',
+        uptime: Math.floor(process.uptime()),
+      });
     } catch {
       return res.status(503).json({ status: 'error', db: db.getDriver() });
     }
@@ -694,6 +704,14 @@ function createApp(options = {}) {
     if (existing && existing.state.lastSeq === 0) {
       // Seed opening delivery so new visitors see a live scorecard immediately
       await bowlBall(config.DEFAULT_MATCH_ID);
+    } else if (existing) {
+      // Run one safe retention pass on startup
+      db.pruneOldBalls(
+        config.DEFAULT_MATCH_ID,
+        existing.state.innings,
+        config.BALL_RETENTION_COUNT,
+        config.CHAT_RETENTION_COUNT,
+      ).catch(() => {});
     }
 
     heartbeatTimer = setInterval(() => {

@@ -5,7 +5,62 @@
 
 let cooldownUntil = 0;
 let inFlightCommentary = 0;
-const MAX_CONCURRENT_COMMENTARY = 2;
+let lastCommentaryAt = 0;
+const MAX_CONCURRENT_COMMENTARY = 1;
+const MIN_COMMENTARY_INTERVAL_MS = Math.max(1000, Number(process.env.AI_COMMENTARY_MIN_INTERVAL_MS) || 10_000);
+const MAX_RPM = Math.max(1, Number(process.env.AI_MAX_RPM) || 20);
+const MAX_RPD = Math.max(10, Number(process.env.AI_MAX_RPD) || 10_000);
+const minuteCalls = [];
+let dayBucket = new Date().toISOString().slice(0, 10);
+let dayCalls = 0;
+
+function canConsumeQuota(kind = 'general') {
+  const now = Date.now();
+  if (now < cooldownUntil) return false;
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (today !== dayBucket) {
+    dayBucket = today;
+    dayCalls = 0;
+  }
+  const cutoff = now - 60_000;
+  while (minuteCalls.length && minuteCalls[0] <= cutoff) minuteCalls.shift();
+
+  if (dayCalls >= MAX_RPD) return false;
+  // Reserve headroom in the per-minute budget for moderation and "Ask the match"
+  const rpmCap = kind === 'commentary' ? Math.max(1, Math.floor(MAX_RPM * 0.5)) : MAX_RPM;
+  if (minuteCalls.length >= rpmCap) return false;
+  if (kind === 'commentary' && now - lastCommentaryAt < MIN_COMMENTARY_INTERVAL_MS) return false;
+  return true;
+}
+
+function recordQuotaUse(kind = 'general') {
+  const now = Date.now();
+  minuteCalls.push(now);
+  dayCalls += 1;
+  if (kind === 'commentary') lastCommentaryAt = now;
+}
+
+function applyRetryAfter(res, fallbackMs = 30_000) {
+  const retryHeader = res?.headers?.get?.('retry-after');
+  const sec = retryHeader ? Number(retryHeader) : NaN;
+  const waitMs = Number.isFinite(sec) && sec > 0 ? Math.min(sec * 1000, 120_000) : fallbackMs;
+  cooldownUntil = Date.now() + waitMs;
+}
+
+function getQuotaStatus() {
+  const now = Date.now();
+  const cutoff = now - 60_000;
+  while (minuteCalls.length && minuteCalls[0] <= cutoff) minuteCalls.shift();
+  return {
+    provider: getProvider()?.name || null,
+    coolingDown: now < cooldownUntil,
+    minuteUsed: minuteCalls.length,
+    minuteLimit: MAX_RPM,
+    dayUsed: dayCalls,
+    dayLimit: MAX_RPD,
+    minCommentaryIntervalMs: MIN_COMMENTARY_INTERVAL_MS,
+  };
+}
 
 const ABUSIVE_PATTERNS = [
   /\b(idiot|idiots|stupid|moron|loser|dumbass|scumbag|trash|garbage human)\b/i,
@@ -32,9 +87,10 @@ function isAvailable() {
   return Boolean(getProvider()) && Date.now() >= cooldownUntil;
 }
 
-async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000 } = {}) {
+async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000, kind = 'general' } = {}) {
   const provider = getProvider();
-  if (!provider || Date.now() < cooldownUntil) return null;
+  if (!provider || !canConsumeQuota(kind)) return null;
+  recordQuotaUse(kind);
 
   try {
     let res;
@@ -54,7 +110,7 @@ async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000 } = {}) {
         }),
       });
       if (res.status === 429 || res.status >= 500) {
-        cooldownUntil = Date.now() + 30_000;
+        applyRetryAfter(res, 30_000);
         return null;
       }
       if (!res.ok) return null;
@@ -74,7 +130,7 @@ async function callLLM(prompt, { maxTokens = 90, timeoutMs = 4000 } = {}) {
         }),
       });
       if (res.status === 429 || res.status >= 500) {
-        cooldownUntil = Date.now() + 30_000;
+        applyRetryAfter(res, 30_000);
         return null;
       }
       if (!res.ok) return null;
@@ -115,7 +171,7 @@ async function moderateMessage(text) {
     `Message: ${JSON.stringify(text)}`,
   ].join('\n');
 
-  const verdict = await callLLM(prompt, { maxTokens: 10, timeoutMs: 2500 });
+  const verdict = await callLLM(prompt, { maxTokens: 10, timeoutMs: 2500, kind: 'moderation' });
   if (verdict && /^block/i.test(verdict.trim())) {
     return { safe: false, reason: 'Message flagged as abusive by moderation.', source: 'ai' };
   }
@@ -137,6 +193,7 @@ function containsOnlyAllowedNumbers(text, allowedNumbersSet) {
 async function generateCommentary(ball) {
   if (!isAvailable()) return null;
   if (inFlightCommentary >= MAX_CONCURRENT_COMMENTARY) return null;
+  if (!canConsumeQuota('commentary')) return null;
 
   inFlightCommentary += 1;
   try {
@@ -158,7 +215,7 @@ async function generateCommentary(ball) {
       `Facts: ${JSON.stringify(factPayload)}`,
     ].join('\n');
 
-    const line = await callLLM(prompt, { maxTokens: 60, timeoutMs: 3500 });
+    const line = await callLLM(prompt, { maxTokens: 60, timeoutMs: 3500, kind: 'commentary' });
     if (!line) return null;
 
     const cleaned = line.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
@@ -190,6 +247,7 @@ async function generateCommentary(ball) {
 module.exports = {
   getProvider,
   isAvailable,
+  getQuotaStatus,
   callLLM,
   ruleModerate,
   moderateMessage,
