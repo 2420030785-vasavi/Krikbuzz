@@ -5,6 +5,9 @@
 
 let cooldownUntil = 0;
 let commentaryCooldownUntil = 0;
+let lastHttpStatus = null;
+let lastKind = null;
+let lastRateLimit = null;
 let inFlightCommentary = 0;
 let lastCommentaryAt = 0;
 const MAX_CONCURRENT_COMMENTARY = 1;
@@ -62,7 +65,12 @@ function getQuotaStatus() {
   return {
     provider: getProvider()?.name || null,
     coolingDown: now < cooldownUntil,
+    cooldownSecondsLeft: now < cooldownUntil ? Math.ceil((cooldownUntil - now) / 1000) : 0,
     commentaryCoolingDown: now < commentaryCooldownUntil,
+    commentaryCooldownSecondsLeft: now < commentaryCooldownUntil ? Math.ceil((commentaryCooldownUntil - now) / 1000) : 0,
+    lastHttpStatus,
+    lastKind,
+    lastRateLimit,
     minuteUsed: minuteCalls.length,
     minuteLimit: MAX_RPM,
     dayUsed: dayCalls,
@@ -76,7 +84,7 @@ const ABUSIVE_PATTERNS = [
   /\b(f+[\W_]*u+[\W_]*c+[\W_]*k+\w*|s+[\W_]*h+[\W_]*i+[\W_]*t+\w*|b+[\W_]*i+[\W_]*t+[\W_]*c+[\W_]*h+\w*|a+[\W_]*s+[\W_]*s+[\W_]*h+[\W_]*o+[\W_]*l+[\W_]*e+\w*)\b/i,
   /\b(f[\W_*]{1,3}k|s[\W_*]{1,3}t|b[\W_*]{2,4}h|a[\W_*]{2,5}e)\b/i,
   /\b(b+[\W_]*a+[\W_]*s+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*|d+[\W_]*i+[\W_]*c+[\W_]*k+\w*|c+[\W_]*u+[\W_]*n+[\W_]*t+\w*|w+[\W_]*h+[\W_]*o+[\W_]*r+[\W_]*e+\w*)\b/i,
-  /\b(kill\s+your\s*self|kys|kill\s+you|i\s+will\s+kill|die\s+you|go\s+die|murder|threat|nobody\s+wants\s+you\s+alive)\b/i,
+  /\b(kill\s+your\s*self|kys|kill\s+you|i\s+will\s+kill|die\s+you|go\s+die|murder|threat|nobody\s+wants\s+you\s+alive|should\s+disappear|hope\s+your\s+family|gets?\s+badly\s+hurt|stain\s+on\s+humanity)\b/i,
   /\b(n+[\W_]*i+[\W_]*g+[\W_]*g+\w*|f+[\W_]*a+[\W_]*g+[\W_]*g?\w*|r+[\W_]*e+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*)\b/i,
   /\b(hate\s+you|shut\s+the\s+f|scam\s+link|click\s+here\s+free\s+money)\b/i,
   /\b(madarchod|bhenchod|chutiya|harami|kamina|bc\s+mc|mc\s+bc|gaandu)\b/i,
@@ -128,6 +136,14 @@ async function callLLM(prompt, { maxTokens = 320, timeoutMs = 4500, kind = 'gene
         },
         body: JSON.stringify(payload),
       });
+      lastHttpStatus = res.status;
+      lastKind = kind;
+      lastRateLimit = {
+        remReq: res.headers?.get?.('x-ratelimit-remaining-requests') || null,
+        remTok: res.headers?.get?.('x-ratelimit-remaining-tokens') || null,
+        resetReq: res.headers?.get?.('x-ratelimit-reset-requests') || null,
+        retryAfter: res.headers?.get?.('retry-after') || null,
+      };
       if (res.status === 429 || res.status >= 500) {
         applyRetryAfter(res, kind, 30_000);
         console.warn(`[llm] ${provider.name} HTTP ${res.status} (${kind})`);
