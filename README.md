@@ -24,8 +24,8 @@ You can also sign up with your own account on the **Account** tab.
 | M2 Live Feed & Scorecard | **PASS (live)** | Sequenced deliveries on Supabase Postgres (`db: "postgres"`), strictly ascending `seq`, legal-ball overs, run rate (CRR), batters/bowlers tables, looping `demo` match. |
 | M3 Realtime WebSocket & Replay | **PASS (live)** | `/ws?matchId=demo&since=<seq>`. **50 concurrent clients on Render:** all received live balls with **6 ms max fan-out spread** (limit `< 1000 ms`). Reconnect replay returned exact missed seqs in strict order with zero gaps/duplicates. |
 | M4 Over-Bucket Predictions & Leaderboard | **PASS (live)** | Buckets `0-5`, `6-10`, `11+`. Locked over returns `409`, invalid bucket `400`, duplicate pick `409`, valid pick `201`. Scored `10 / 3 / 0` with live leaderboard updates. |
-| M5 Fan Chat & Moderation | **PASS (live)** | Normal message `201`, rule-blocked abuse `422` (`source: "rules"`), subtle abuse caught by Groq `422` (`source: "ai"`), burst rate limit `201,201,429,429,429,429` (5 msgs / 10s). **Note:** when Groq hits its free-tier `429` quota, moderation falls back to deterministic rules only; this commit separates commentary cooldowns from moderation/QA cooldowns and lowers background commentary frequency to preserve free-tier quota. |
-| M6 AI Commentary & "Ask the Match" | **PASS (commentary live; facts/refusal live; open-ended LLM Ask rate-limited during live check)** | Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`) generated real live commentary on `77` balls before hitting Groq's free-tier rolling limit (auto-fallback to template kept the feed unblocked). `Ask` computed exact facts (`top scorer`, `source: "facts"`) and refused `weather` (`source: "refusal"`). Fixed a regex bug where `"based on strike rate"` matched `"on strike"`. |
+| M5 Fan Chat & Moderation | **PASS (live); AI quota caveat** | Normal message `201`, rule-blocked abuse `422` (`source: "rules"`), subtle abuse caught by real Groq `422` (`source: "ai"` during available quota), burst rate limit `201,201,429,429,429,429` (5 msgs / 10s). When Groq's free-tier quota hits `429` (`remReq: "0"`), moderation falls back to deterministic rules only; phrases outside the rule list can pass until quota refills. |
+| M6 AI Commentary & "Ask the Match" | **PASS (batched + fallback); free-tier limit active** | Viewer-gated batching implemented (`0` viewers = `0` calls; `1+` viewers = 1 Groq call per **6 balls** / 15s, validated per ball against allowed numbers). Earlier live run produced **77** real Groq `openai/gpt-oss-20b` commentary lines before exhausting the free key's rolling 24h request limit (`HTTP 429`, `remReq: "0"`, `resetReq: "24h0m0s"`, `retryAfter: "864"` ≈ 14m24s per refilled call). After deploying batching (`62ce5d1`), idle `0`-viewer usage stayed at **`dayUsed: 0`**; during the exhausted-quota window, `8` live balls fell back to instant templates (`0/8` AI upgraded) and open-ended `Ask` returned honest `refusal`. Computed `Ask` facts (`top scorer`) and out-of-scope refusal (`weather`) passed live. |
 | M7 Mobile-First Dark UI (360px) | **PASS locally; live browser check pending** | Plum/coral/gold theme, `LIVE` badge, bottom tab nav, ARIA roles & focus outlines. Local `360 × 740` browser QA passed on all 5 tabs with zero horizontal overflow. Live URL assets (`/`, `/styles.css`, `/app.js`) returned `200`, though a second automated live-browser pass was blocked by browser-tool quota exhaustion — please also spot-check on your phone. |
 | Storage Retention (₹0 free tier) | **PASS (unit tested & active)** | `pruneOldBalls()` keeps latest 2,000 balls & 500 chat messages and deletes expired sessions, while never deleting current-innings balls or any over with a `pending` prediction. |
 | G1 Redis pub/sub multi-instance | Skipped | Out of scope until M1–M7; scaling plan documented in `ARCHITECTURE.md`. |
@@ -67,7 +67,7 @@ Open http://localhost:3000.
 ## Run Tests
 
 ```bash
-npm test              # 15 unit + full HTTP/WS contract + retention tests (isolated :memory: DB)
+npm test              # 16 unit + full HTTP/WS contract + batching + retention tests (isolated :memory: DB)
 npm run test:load     # 50 concurrent WebSocket clients + 10-client reconnect replay locally
 node tests/ws-load.js https://krikbuzz-live-mw32.onrender.com   # verify live deployment
 ```
@@ -86,8 +86,10 @@ This project runs entirely on **₹0 free tiers** (no credit card required):
    - Use **UptimeRobot (Free)** to ping `https://krikbuzz-live-mw32.onrender.com/api/health` every **5 minutes** to prevent spin-down.
    - Env vars set in Render dashboard (never committed): `NODE_ENV=production`, `DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL=openai/gpt-oss-20b`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `AI_COMMENTARY_MIN_INTERVAL_MS=60000`, `AI_MAX_RPM=20`, `AI_MAX_RPD=900`.
 3. **AI — Groq Free Tier (Free: \$0/month)**
-   - Model: **`openai/gpt-oss-20b`** (`reasoning_effort: "low"`, `max_completion_tokens`: 256 moderation / 320 commentary / 512 Q&A).
-   - Free-tier rate limits apply; background commentary is throttled to **1 call per 60s** (`AI_COMMENTARY_MIN_INTERVAL_MS`) with a **separate cooldown** so commentary `429`s never starve chat moderation or "Ask the match". Templates and deterministic rules keep everything working if Groq hits its limit.
+   - Model: **`openai/gpt-oss-20b`** (`reasoning_effort: "low"`, `max_completion_tokens`: 256 moderation / 320–1200 batched commentary / 512 Q&A).
+   - **Observed live limit:** Groq returned `x-ratelimit-remaining-requests: 0`, `x-ratelimit-reset-requests: 24h0m0s`, `retry-after: 864` (1 request refills every ~14m24s once the 24h rolling window is exhausted).
+   - **How we stay within ₹0:** AI commentary runs **only when `viewers >= 1`** (verified `dayUsed: 0` when idle) and **batches up to 6 balls into 1 JSON request** (`AI_COMMENTARY_BATCH_SIZE=6`, `AI_COMMENTARY_BATCH_INTERVAL_MS=15000`), cutting calls by **6×** while keeping a separate cooldown so commentary `429`s never block chat moderation or "Ask the match". Templates and deterministic rules keep the entire app working when Groq is rate-limited.
+   - **Remaining honest limit:** Because Groq's free tier is capped per 24h rolling window, a sustained burst of live viewing or testing can still hit `HTTP 429` temporarily; during cooldown, commentary uses grounded templates, `Ask` answers exact facts or refuses honestly, and moderation uses deterministic rules only (so novel subtle insults outside the regex list cannot be AI-flagged until quota refills).
 
 ## AI Usage Log
 
