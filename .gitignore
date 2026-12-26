@@ -1,0 +1,15 @@
+node_modules
+.env
+.env.*
+!.env.example
+data.db
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+BRIEF.md
+RULES.md
+_backup
+.DS_Store
+npm-debug.log*
