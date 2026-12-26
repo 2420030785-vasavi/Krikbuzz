@@ -1,0 +1,85 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createInitialState, stepMatch, buildPublicMatch } = require('../src/engine');
+const { answerFromFacts, REFUSAL_MESSAGE } = require('../src/qa');
+const { ruleModerate, containsOnlyAllowedNumbers } = require('../src/llm');
+
+function sampleMatch() {
+  let s = createInitialState();
+  const outcomes = ['4', '6', '1', 'W', '2', '4', '0', 'Wd'];
+  const balls = [];
+  for (const o of outcomes) {
+    const r = stepMatch(s, 'demo', o);
+    balls.push(r.ball);
+    s = r.nextState;
+  }
+  return {
+    matchState: buildPublicMatch({ id: 'demo', title: 'Demo', status: 'live' }, s),
+    balls,
+    leaderboard: [{ rank: 1, name: 'Aanya', points: 23, exact: 2, close: 1, total: 3 }],
+  };
+}
+
+test('answerFromFacts answers top scorer, run rate, wickets, boundaries, extras, and leaderboard', () => {
+  const ctx = sampleMatch();
+
+  const top = answerFromFacts('Who is the top scorer?', ctx);
+  assert.equal(top.source, 'facts');
+  assert.equal(top.refused, false);
+  assert.match(top.answer, /Aarav Kulkarni/);
+  assert.match(top.answer, /11 runs/);
+
+  const crr = answerFromFacts('What is the current run rate?', ctx);
+  assert.equal(crr.refused, false);
+  assert.match(crr.answer, /18\/1/);
+
+  const bowl = answerFromFacts('Who is the best bowler?', ctx);
+  assert.equal(bowl.refused, false);
+  assert.match(bowl.answer, /1 wicket/);
+
+  const sixes = answerFromFacts('How many sixes?', ctx);
+  assert.match(sixes.answer, /1 six/);
+
+  const extras = answerFromFacts('How many extras?', ctx);
+  assert.match(extras.answer, /1 wide/);
+
+  const leader = answerFromFacts('Who leads the leaderboard?', ctx);
+  assert.match(leader.answer, /Aanya/);
+  assert.match(leader.answer, /23 points/);
+});
+
+test('answerFromFacts refuses out-of-scope questions honestly', () => {
+  const ctx = sampleMatch();
+  const outOfScope = [
+    'What is the weather at the stadium?',
+    'Who is the umpire today?',
+    'Who won the toss?',
+    'How fast was that ball in kmph?',
+    'Who will win the match?',
+    'How many runs did Virat Kohli score?',
+    'What is the capital of France?',
+  ];
+  for (const q of outOfScope) {
+    const res = answerFromFacts(q, ctx);
+    assert.equal(res.refused, true, `Expected refusal for: ${q}`);
+    assert.equal(res.source, 'refusal');
+    assert.equal(res.answer, REFUSAL_MESSAGE);
+  }
+});
+
+test('ruleModerate blocks abuse and allows normal fan cheers', () => {
+  assert.equal(ruleModerate('What a six! Go Dynamos!').safe, true);
+  assert.equal(ruleModerate('Great bowling spell!').safe, true);
+  assert.equal(ruleModerate('You are an idiot').safe, false);
+  assert.equal(ruleModerate('f**k this team').safe, false);
+  assert.equal(ruleModerate('I will kill you').safe, false);
+  assert.equal(ruleModerate('aaaaaaaaaaaaaaa').safe, false);
+});
+
+test('containsOnlyAllowedNumbers catches hallucinated stats', () => {
+  const allowed = new Set(['18', '1', '4', '6', '1.1', '15.4']);
+  assert.equal(containsOnlyAllowedNumbers('Score is 18/1 with a 6 off over 1.1', allowed), true);
+  assert.equal(containsOnlyAllowedNumbers('That flew 105 metres into the crowd!', allowed), false);
+});

@@ -123,7 +123,7 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 3. Top scorer / highest run getter
-  if (/\b(top\s+scor|highest\s+scor|most\s+runs|leading\s+batter|leading\s+batsman|best\s+batter|best\s+batsman)\b/i.test(qLower)) {
+  if (/\b(top\s+scor\w*|highest\s+scor\w*|most\s+runs|leading\s+batter|leading\s+batsman|best\s+batter|best\s+batsman)\b/i.test(qLower)) {
     const ts = card.topScorer;
     if (!ts) return { answer: 'No batter stats recorded yet.', source: 'facts', refused: false };
     return {
@@ -134,7 +134,7 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 4. Top wicket-taker / best bowler
-  if (/\b(top\s+bowler|best\s+bowler|most\s+wickets|leading\s+wicket|highest\s+wicket|who\s+took\s+the\s+most)\b/i.test(qLower)) {
+  if (/\b(top\s+bowler|best\s+bowler|most\s+wickets|leading\s+wicket\w*|highest\s+wicket\w*|who\s+took\s+the\s+most)\b/i.test(qLower)) {
     const tb = card.topBowler;
     if (!tb) return { answer: 'No bowler stats recorded yet.', source: 'facts', refused: false };
     if (tb.wickets === 0) {
@@ -193,7 +193,7 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 7. Fall of wickets / who got out
-  if (/\b(who\s+got\s+out|fall\s+of\s+wickets|dismissal|list.*wicket|wicket.*fall)\b/i.test(qLower)) {
+  if (/\b(who\s+got\s+out|fall\s+of\s+wickets|dismissal\w*|list.*wicket\w*|wicket\w*.*fall\w*)\b/i.test(qLower)) {
     if (card.fallOfWickets.length === 0) {
       return { answer: `No wickets have fallen yet in the current innings (${scoreStr} in ${oversStr} overs).`, source: 'facts', refused: false };
     }
@@ -204,13 +204,13 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 8. Boundaries / sixes / fours
-  if (/\b(how\s+many\s+six|sixes)\b/i.test(qLower)) {
+  if (/\b(how\s+many\s+six\w*|sixes)\b/i.test(qLower)) {
     return { answer: `There ${card.boundaries.sixes === 1 ? 'has been 1 six' : `have been ${card.boundaries.sixes} sixes`} in the current innings.`, source: 'facts', refused: false };
   }
-  if (/\b(how\s+many\s+four|fours)\b/i.test(qLower)) {
+  if (/\b(how\s+many\s+four\w*|fours)\b/i.test(qLower)) {
     return { answer: `There ${card.boundaries.fours === 1 ? 'has been 1 four' : `have been ${card.boundaries.fours} fours`} in the current innings.`, source: 'facts', refused: false };
   }
-  if (/\b(boundar)\b/i.test(qLower)) {
+  if (/\bboundar\w*\b/i.test(qLower)) {
     return {
       answer: `Current innings boundaries: ${card.boundaries.fours} fours and ${card.boundaries.sixes} sixes (${card.boundaries.fours + card.boundaries.sixes} total).`,
       source: 'facts',
@@ -219,7 +219,7 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 9. Extras / wides / no balls
-  if (/\b(extra|wide|no[- ]?ball)\b/i.test(qLower)) {
+  if (/\b(extra\w*|wide\w*|no[- ]?ball\w*)\b/i.test(qLower)) {
     return {
       answer: `Extras in the current innings: ${card.extras.total} (${card.extras.wides} wide${card.extras.wides === 1 ? '' : 's'}, ${card.extras.noBalls} no-ball${card.extras.noBalls === 1 ? '' : 's'}).`,
       source: 'facts',

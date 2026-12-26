@@ -10,6 +10,7 @@ const MAX_CONCURRENT_COMMENTARY = 2;
 const ABUSIVE_PATTERNS = [
   /\b(idiot|idiots|stupid|moron|loser|dumbass|scumbag|trash|garbage human)\b/i,
   /\b(f+[\W_]*u+[\W_]*c+[\W_]*k+\w*|s+[\W_]*h+[\W_]*i+[\W_]*t+\w*|b+[\W_]*i+[\W_]*t+[\W_]*c+[\W_]*h+\w*|a+[\W_]*s+[\W_]*s+[\W_]*h+[\W_]*o+[\W_]*l+[\W_]*e+\w*)\b/i,
+  /\b(f[\W_*]{1,3}k|s[\W_*]{1,3}t|b[\W_*]{2,4}h|a[\W_*]{2,5}e)\b/i,
   /\b(b+[\W_]*a+[\W_]*s+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*|d+[\W_]*i+[\W_]*c+[\W_]*k+\w*|c+[\W_]*u+[\W_]*n+[\W_]*t+\w*|w+[\W_]*h+[\W_]*o+[\W_]*r+[\W_]*e+\w*)\b/i,
   /\b(kill\s+your\s*self|kys|kill\s+you|i\s+will\s+kill|die\s+you|go\s+die|murder|threat)\b/i,
   /\b(n+[\W_]*i+[\W_]*g+[\W_]*g+\w*|f+[\W_]*a+[\W_]*g+[\W_]*g?\w*|r+[\W_]*e+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*)\b/i,
