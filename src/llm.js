@@ -8,7 +8,7 @@ let commentaryCooldownUntil = 0;
 let inFlightCommentary = 0;
 let lastCommentaryAt = 0;
 const MAX_CONCURRENT_COMMENTARY = 1;
-const MIN_COMMENTARY_INTERVAL_MS = Math.max(1000, Number(process.env.AI_COMMENTARY_MIN_INTERVAL_MS) || 60_000);
+const MIN_COMMENTARY_INTERVAL_MS = Math.max(1000, Number(process.env.AI_COMMENTARY_MIN_INTERVAL_MS) || 15_000);
 const MAX_RPM = Math.max(1, Number(process.env.AI_MAX_RPM) || 20);
 const MAX_RPD = Math.max(10, Number(process.env.AI_MAX_RPD) || 900);
 const minuteCalls = [];
@@ -29,7 +29,7 @@ function canConsumeQuota(kind = 'general') {
 
   if (dayCalls >= MAX_RPD) return false;
   // Reserve headroom in the per-minute and daily budget for moderation and "Ask the match"
-  if (kind === 'commentary' && dayCalls >= Math.floor(MAX_RPD * 0.7)) return false;
+  if (kind === 'commentary' && dayCalls >= Math.floor(MAX_RPD * 0.65)) return false;
   const rpmCap = kind === 'commentary' ? Math.max(1, Math.floor(MAX_RPM * 0.4)) : MAX_RPM;
   if (minuteCalls.length >= rpmCap) return false;
   if (kind === 'commentary' && now - lastCommentaryAt < MIN_COMMENTARY_INTERVAL_MS) return false;
@@ -214,14 +214,47 @@ function containsOnlyAllowedNumbers(text, allowedNumbersSet) {
   return true;
 }
 
+function allowedNumbersForBall(ball) {
+  const allowed = new Set([
+    String(ball.runs),
+    String(ball.teamRuns),
+    String(ball.teamWickets),
+    String(ball.runRate),
+    String(ball.over),
+    String(ball.over - 1),
+    String(ball.ballInOver),
+    String(ball.overs),
+    '0', '1', '2', '3', '4', '6',
+  ]);
+  for (const part of String(ball.overLabel).split('.')) allowed.add(part);
+  for (const part of String(ball.overs).split('.')) allowed.add(part);
+  return allowed;
+}
+
+function sanitizeCommentaryLine(line, ball) {
+  if (typeof line !== 'string') return null;
+  const cleaned = line.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length > 220) return null;
+  if (!containsOnlyAllowedNumbers(cleaned, allowedNumbersForBall(ball))) return null;
+  return cleaned;
+}
+
 async function generateCommentary(ball) {
-  if (!isAvailable()) return null;
-  if (inFlightCommentary >= MAX_CONCURRENT_COMMENTARY) return null;
-  if (!canConsumeQuota('commentary')) return null;
+  const map = await generateBatchCommentary([ball]);
+  return map.get(ball.seq) || null;
+}
+
+async function generateBatchCommentary(balls) {
+  const results = new Map();
+  if (!Array.isArray(balls) || balls.length === 0) return results;
+  if (!isAvailable()) return results;
+  if (inFlightCommentary >= MAX_CONCURRENT_COMMENTARY) return results;
+  if (!canConsumeQuota('commentary')) return results;
 
   inFlightCommentary += 1;
   try {
-    const factPayload = {
+    const factItems = balls.map((ball) => ({
+      seq: ball.seq,
       over: ball.overLabel,
       batter: ball.batter,
       bowler: ball.bowler,
@@ -229,41 +262,44 @@ async function generateCommentary(ball) {
       runs: ball.runs,
       dismissal: ball.dismissal || undefined,
       score: `${ball.teamRuns}/${ball.teamWickets}`,
-      overs: ball.overs,
-      runRate: ball.runRate,
-    };
+      crr: ball.runRate,
+    }));
 
     const prompt = [
-      'Write ONE short, accurate cricket commentary sentence (max 22 words).',
-      'Match the tone strictly to the outcome (calm for dot ball/single, excited only for 4/6/W).',
-      'Use ONLY the facts below. Do NOT invent shot direction, fielding positions, ball speed, weather, crowd reactions, or historical stats.',
-      `Facts: ${JSON.stringify(factPayload)}`,
+      `Write ONE short accurate cricket commentary line (max 18 words) for EACH of the ${factItems.length} deliveries below.`,
+      'Match tone strictly to the outcome (calm for dot/single/extra, excited only for 4/6/W).',
+      'Use ONLY facts from each item. Do NOT invent shot direction, fielding positions, ball speed, weather, or crowd reactions.',
+      'Return ONLY a valid JSON array with exact format: [{"seq": 1, "text": "..."}] (one entry per input seq, no markdown fences).',
+      `Deliveries: ${JSON.stringify(factItems)}`,
     ].join('\n');
 
-    const line = await callLLM(prompt, { maxTokens: 320, timeoutMs: 4500, kind: 'commentary' });
-    if (!line) return null;
+    const maxTokens = Math.min(1200, Math.max(320, 180 + factItems.length * 95));
+    const raw = await callLLM(prompt, { maxTokens, timeoutMs: 7000, kind: 'commentary' });
+    if (!raw) return results;
 
-    const cleaned = line.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
-    if (!cleaned || cleaned.length > 220) return null;
+    // Extract JSON array even if wrapped in code fences or brief surrounding text
+    const trimmed = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const start = trimmed.indexOf('[');
+    const end = trimmed.lastIndexOf(']');
+    if (start === -1 || end <= start) return results;
 
-    // Guardrail: reject AI commentary if it invents numbers not in the ball data
-    const allowed = new Set([
-      String(ball.runs),
-      String(ball.teamRuns),
-      String(ball.teamWickets),
-      String(ball.runRate),
-      String(ball.over),
-      String(ball.over - 1),
-      String(ball.ballInOver),
-      String(ball.overs),
-      '0', '1', '2', '3', '4', '6',
-    ]);
-    // Extract individual digits/parts from overLabel like "2.4"
-    for (const part of String(ball.overLabel).split('.')) allowed.add(part);
-    for (const part of String(ball.overs).split('.')) allowed.add(part);
-    if (!containsOnlyAllowedNumbers(cleaned, allowed)) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed.slice(start, end + 1));
+    } catch {
+      return results;
+    }
+    if (!Array.isArray(parsed)) return results;
 
-    return cleaned;
+    const bySeq = new Map(balls.map((b) => [b.seq, b]));
+    for (const item of parsed) {
+      const seq = Number(item?.seq);
+      const ball = bySeq.get(seq);
+      if (!ball) continue;
+      const safeLine = sanitizeCommentaryLine(item?.text, ball);
+      if (safeLine) results.set(seq, safeLine);
+    }
+    return results;
   } finally {
     inFlightCommentary -= 1;
   }
@@ -279,5 +315,6 @@ module.exports = {
   ruleModerate,
   moderateMessage,
   generateCommentary,
+  generateBatchCommentary,
   containsOnlyAllowedNumbers,
 };

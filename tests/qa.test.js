@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createInitialState, stepMatch, buildPublicMatch } = require('../src/engine');
 const { answerFromFacts, REFUSAL_MESSAGE } = require('../src/qa');
-const { ruleModerate, containsOnlyAllowedNumbers, getProvider, callLLM } = require('../src/llm');
+const { ruleModerate, containsOnlyAllowedNumbers, getProvider, callLLM, generateBatchCommentary } = require('../src/llm');
 
 function sampleMatch() {
   let s = createInitialState();
@@ -127,5 +127,40 @@ test('Groq defaults to openai/gpt-oss-20b with low reasoning_effort and max_comp
     else process.env.GROQ_API_KEY = prevKey;
     if (prevModel === undefined) delete process.env.GROQ_MODEL;
     else process.env.GROQ_MODEL = prevModel;
+  }
+});
+
+test('generateBatchCommentary upgrades multiple balls in one call and drops hallucinated lines per ball', async () => {
+  const prevKey = process.env.GROQ_API_KEY;
+  const prevFetch = global.fetch;
+  try {
+    process.env.GROQ_API_KEY = 'dummy-test-placeholder';
+    const ctx = sampleMatch();
+    const batch = ctx.balls.slice(0, 3);
+    let fetchCalls = 0;
+
+    global.fetch = async () => {
+      fetchCalls += 1;
+      const jsonArray = [
+        { seq: batch[0].seq, text: `${batch[0].overLabel}: ${batch[0].batter} drives ${batch[0].bowler} for ${batch[0].runs}!` },
+        { seq: batch[1].seq, text: `Monster hit flying 112 metres into the stand!` }, // hallucinated 112 -> must be dropped
+        { seq: batch[2].seq, text: `${batch[2].overLabel}: ${batch[2].batter} picks up ${batch[2].runs} off ${batch[2].bowler}.` },
+      ];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: '```json\n' + JSON.stringify(jsonArray) + '\n```' } }] }),
+      };
+    };
+
+    const result = await generateBatchCommentary(batch);
+    assert.equal(fetchCalls, 1);
+    assert.equal(result.has(batch[0].seq), true);
+    assert.equal(result.has(batch[1].seq), false);
+    assert.equal(result.has(batch[2].seq), true);
+  } finally {
+    global.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevKey;
   }
 });

@@ -101,9 +101,68 @@ function createApp(options = {}) {
   const rooms = new Map();
   // matchId -> Promise chain (prevents duplicate seq race conditions)
   const matchLocks = new Map();
+  // matchId -> Array<ball> waiting for viewer-gated batched AI commentary
+  const commentaryQueues = new Map();
+  let commentaryTimer = null;
   let simulatorTimer = null;
   let heartbeatTimer = null;
   let started = false;
+
+  function viewerCount(matchId) {
+    return rooms.get(matchId)?.size || 0;
+  }
+
+  function enqueueCommentaryBall(matchId, ball) {
+    if (!enableAiCommentary || !llm.isAvailable()) return;
+    // Skip AI commentary entirely when nobody is watching live
+    if (viewerCount(matchId) === 0) return;
+
+    let q = commentaryQueues.get(matchId);
+    if (!q) {
+      q = [];
+      commentaryQueues.set(matchId, q);
+    }
+    q.push(ball);
+    // Keep queue bounded so memory never grows if AI is rate-limited
+    const maxQueue = config.AI_COMMENTARY_BATCH_SIZE * 2;
+    if (q.length > maxQueue) q.splice(0, q.length - maxQueue);
+
+    if (q.length >= config.AI_COMMENTARY_BATCH_SIZE) {
+      flushCommentaryBatch(matchId).catch(() => {});
+    }
+  }
+
+  async function flushCommentaryBatch(matchId) {
+    if (!enableAiCommentary || !llm.isAvailable()) {
+      commentaryQueues.delete(matchId);
+      return;
+    }
+    if (viewerCount(matchId) === 0) {
+      commentaryQueues.delete(matchId);
+      return;
+    }
+    const q = commentaryQueues.get(matchId);
+    if (!q || q.length === 0) return;
+
+    const batch = q.splice(0, config.AI_COMMENTARY_BATCH_SIZE);
+    const lines = await llm.generateBatchCommentary(batch);
+    if (lines.size === 0) return;
+
+    for (const [seq, aiLine] of lines.entries()) {
+      try {
+        await db.updateBallCommentary(matchId, seq, aiLine, 'ai');
+        broadcastToMatch(matchId, {
+          type: 'commentary',
+          matchId,
+          seq,
+          text: aiLine,
+          source: 'ai',
+        });
+      } catch {
+        // Non-fatal: template commentary stays intact
+      }
+    }
+  }
 
   function withMatchLock(matchId, fn) {
     const prev = matchLocks.get(matchId) || Promise.resolve();
@@ -222,22 +281,8 @@ function createApp(options = {}) {
         ).catch(() => {});
       }
 
-      // Non-blocking AI commentary upgrade (never delays the live feed!)
-      if (enableAiCommentary && llm.isAvailable()) {
-        llm.generateCommentary(ball)
-          .then(async (aiLine) => {
-            if (!aiLine) return;
-            await db.updateBallCommentary(matchId, ball.seq, aiLine, 'ai');
-            broadcastToMatch(matchId, {
-              type: 'commentary',
-              matchId,
-              seq: ball.seq,
-              text: aiLine,
-              source: 'ai',
-            });
-          })
-          .catch(() => {});
-      }
+      // Non-blocking, viewer-gated, batched AI commentary upgrade (never delays the live feed!)
+      enqueueCommentaryBall(matchId, ball);
 
       return { ball, match: buildPublicMatch(match, nextState) };
     });
@@ -247,10 +292,14 @@ function createApp(options = {}) {
   app.get('/api/health', async (req, res) => {
     try {
       await db.ping();
+      let viewers = 0;
+      for (const set of rooms.values()) viewers += set.size;
       return res.json({
         status: 'ok',
         db: db.getDriver(),
         ai: llm.getProvider()?.name || 'disabled',
+        viewers,
+        aiQuota: llm.getQuotaStatus(),
         uptime: Math.floor(process.uptime()),
       });
     } catch {
@@ -727,6 +776,15 @@ function createApp(options = {}) {
     }, 30_000);
     heartbeatTimer.unref?.();
 
+    if (enableAiCommentary) {
+      commentaryTimer = setInterval(() => {
+        for (const matchId of commentaryQueues.keys()) {
+          flushCommentaryBatch(matchId).catch(() => {});
+        }
+      }, config.AI_COMMENTARY_BATCH_INTERVAL_MS);
+      commentaryTimer.unref?.();
+    }
+
     if (autoStartSimulator) {
       simulatorTimer = setInterval(() => {
         bowlBall(config.DEFAULT_MATCH_ID).catch((err) => {
@@ -749,6 +807,10 @@ function createApp(options = {}) {
     if (simulatorTimer) {
       clearInterval(simulatorTimer);
       simulatorTimer = null;
+    }
+    if (commentaryTimer) {
+      clearInterval(commentaryTimer);
+      commentaryTimer = null;
     }
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);

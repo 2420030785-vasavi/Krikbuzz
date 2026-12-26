@@ -283,31 +283,31 @@ async function askMatch(question, context) {
   }
 
   const facts = {
-    battingTeam: card.battingTeam,
-    bowlingTeam: card.bowlingTeam,
+    bat: card.battingTeam,
+    bowl: card.bowlingTeam,
     score: `${card.runs}/${card.wickets}`,
     overs: card.overs,
-    runRate: card.runRate,
+    crr: card.runRate,
     target: card.target,
     extras: card.extras,
     boundaries: card.boundaries,
     topScorer: card.topScorer,
     topBowler: card.topBowler,
-    batters: card.batters,
-    bowlers: card.bowlers,
-    recentOvers: card.oversSummary.slice(-5),
-    fallOfWickets: card.fallOfWickets,
+    batters: card.batters.map((b) => ({ name: b.name, r: b.runs, b: b.balls, f4: b.fours, f6: b.sixes, sr: b.strikeRate, out: b.out })),
+    bowlers: card.bowlers.map((bw) => ({ name: bw.name, o: bw.overs, r: bw.runs, w: bw.wickets, d: bw.dots, econ: bw.economy })),
+    recentOvers: card.oversSummary.slice(-4),
+    fow: card.fallOfWickets.slice(-6),
   };
 
   const prompt = [
-    'You answer questions strictly from the JSON match data below.',
-    'Never invent numbers, names, venues, weather, or events.',
-    'If the JSON does not directly contain the answer, reply with EXACTLY: CANNOT_ANSWER',
+    'Answer strictly from the JSON match data below in 1-3 concise sentences.',
+    'Do not use numbered lists or invent extra counts/numbers; use plain prose with only names and numbers present in Data.',
+    'If Data does not contain the answer, reply with EXACTLY: CANNOT_ANSWER',
     `Data: ${JSON.stringify(facts)}`,
     `Question: ${question}`,
   ].join('\n');
 
-  const raw = await llm.callLLM(prompt, { maxTokens: 512, timeoutMs: 5000, kind: 'qa' });
+  const raw = await llm.callLLM(prompt, { maxTokens: 512, timeoutMs: 6500, kind: 'qa' });
   if (!raw || /CANNOT_ANSWER/i.test(raw)) {
     return { answer: REFUSAL_MESSAGE, source: 'refusal', refused: true };
   }

@@ -82,4 +82,6 @@ module.exports = {
   BALL_RETENTION_COUNT: Math.max(200, Number(process.env.BALL_RETENTION_COUNT) || 2000),
   CHAT_RETENTION_COUNT: Math.max(50, Number(process.env.CHAT_RETENTION_COUNT) || 500),
   PRUNE_EVERY_BALLS: Math.max(10, Number(process.env.PRUNE_EVERY_BALLS) || 50),
+  AI_COMMENTARY_BATCH_SIZE: Math.max(2, Math.min(12, Number(process.env.AI_COMMENTARY_BATCH_SIZE) || 6)),
+  AI_COMMENTARY_BATCH_INTERVAL_MS: Math.max(5000, Number(process.env.AI_COMMENTARY_BATCH_INTERVAL_MS) || 15_000),
 };

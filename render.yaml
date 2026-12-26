@@ -16,7 +16,11 @@ services:
       - key: CHAT_RETENTION_COUNT
         value: "500"
       - key: AI_COMMENTARY_MIN_INTERVAL_MS
-        value: "60000"
+        value: "15000"
+      - key: AI_COMMENTARY_BATCH_SIZE
+        value: "6"
+      - key: AI_COMMENTARY_BATCH_INTERVAL_MS
+        value: "15000"
       - key: AI_MAX_RPM
         value: "20"
       - key: AI_MAX_RPD
