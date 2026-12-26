@@ -4,12 +4,13 @@
 // Strictly non-blocking, rate-limit safe, and degrades gracefully to templates/rules.
 
 let cooldownUntil = 0;
+let commentaryCooldownUntil = 0;
 let inFlightCommentary = 0;
 let lastCommentaryAt = 0;
 const MAX_CONCURRENT_COMMENTARY = 1;
-const MIN_COMMENTARY_INTERVAL_MS = Math.max(1000, Number(process.env.AI_COMMENTARY_MIN_INTERVAL_MS) || 10_000);
+const MIN_COMMENTARY_INTERVAL_MS = Math.max(1000, Number(process.env.AI_COMMENTARY_MIN_INTERVAL_MS) || 60_000);
 const MAX_RPM = Math.max(1, Number(process.env.AI_MAX_RPM) || 20);
-const MAX_RPD = Math.max(10, Number(process.env.AI_MAX_RPD) || 10_000);
+const MAX_RPD = Math.max(10, Number(process.env.AI_MAX_RPD) || 900);
 const minuteCalls = [];
 let dayBucket = new Date().toISOString().slice(0, 10);
 let dayCalls = 0;
@@ -17,6 +18,7 @@ let dayCalls = 0;
 function canConsumeQuota(kind = 'general') {
   const now = Date.now();
   if (now < cooldownUntil) return false;
+  if (kind === 'commentary' && now < commentaryCooldownUntil) return false;
   const today = new Date(now).toISOString().slice(0, 10);
   if (today !== dayBucket) {
     dayBucket = today;
@@ -26,8 +28,9 @@ function canConsumeQuota(kind = 'general') {
   while (minuteCalls.length && minuteCalls[0] <= cutoff) minuteCalls.shift();
 
   if (dayCalls >= MAX_RPD) return false;
-  // Reserve headroom in the per-minute budget for moderation and "Ask the match"
-  const rpmCap = kind === 'commentary' ? Math.max(1, Math.floor(MAX_RPM * 0.5)) : MAX_RPM;
+  // Reserve headroom in the per-minute and daily budget for moderation and "Ask the match"
+  if (kind === 'commentary' && dayCalls >= Math.floor(MAX_RPD * 0.7)) return false;
+  const rpmCap = kind === 'commentary' ? Math.max(1, Math.floor(MAX_RPM * 0.4)) : MAX_RPM;
   if (minuteCalls.length >= rpmCap) return false;
   if (kind === 'commentary' && now - lastCommentaryAt < MIN_COMMENTARY_INTERVAL_MS) return false;
   return true;
@@ -40,11 +43,16 @@ function recordQuotaUse(kind = 'general') {
   if (kind === 'commentary') lastCommentaryAt = now;
 }
 
-function applyRetryAfter(res, fallbackMs = 30_000) {
+function applyRetryAfter(res, kind = 'general', fallbackMs = 30_000) {
   const retryHeader = res?.headers?.get?.('retry-after');
   const sec = retryHeader ? Number(retryHeader) : NaN;
-  const waitMs = Number.isFinite(sec) && sec > 0 ? Math.min(sec * 1000, 120_000) : fallbackMs;
-  cooldownUntil = Date.now() + waitMs;
+  const maxWait = kind === 'commentary' ? 900_000 : 120_000;
+  const waitMs = Number.isFinite(sec) && sec > 0 ? Math.min(sec * 1000, maxWait) : fallbackMs;
+  if (kind === 'commentary') {
+    commentaryCooldownUntil = Date.now() + waitMs;
+  } else {
+    cooldownUntil = Date.now() + waitMs;
+  }
 }
 
 function getQuotaStatus() {
@@ -54,6 +62,7 @@ function getQuotaStatus() {
   return {
     provider: getProvider()?.name || null,
     coolingDown: now < cooldownUntil,
+    commentaryCoolingDown: now < commentaryCooldownUntil,
     minuteUsed: minuteCalls.length,
     minuteLimit: MAX_RPM,
     dayUsed: dayCalls,
@@ -63,11 +72,11 @@ function getQuotaStatus() {
 }
 
 const ABUSIVE_PATTERNS = [
-  /\b(idiot|idiots|stupid|moron|loser|dumbass|scumbag|trash|garbage human)\b/i,
+  /\b(idiot|idiots|stupid|moron|loser|dumbass|scumbag|trash|garbage human|worthless|pathetic)\b/i,
   /\b(f+[\W_]*u+[\W_]*c+[\W_]*k+\w*|s+[\W_]*h+[\W_]*i+[\W_]*t+\w*|b+[\W_]*i+[\W_]*t+[\W_]*c+[\W_]*h+\w*|a+[\W_]*s+[\W_]*s+[\W_]*h+[\W_]*o+[\W_]*l+[\W_]*e+\w*)\b/i,
   /\b(f[\W_*]{1,3}k|s[\W_*]{1,3}t|b[\W_*]{2,4}h|a[\W_*]{2,5}e)\b/i,
   /\b(b+[\W_]*a+[\W_]*s+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*|d+[\W_]*i+[\W_]*c+[\W_]*k+\w*|c+[\W_]*u+[\W_]*n+[\W_]*t+\w*|w+[\W_]*h+[\W_]*o+[\W_]*r+[\W_]*e+\w*)\b/i,
-  /\b(kill\s+your\s*self|kys|kill\s+you|i\s+will\s+kill|die\s+you|go\s+die|murder|threat)\b/i,
+  /\b(kill\s+your\s*self|kys|kill\s+you|i\s+will\s+kill|die\s+you|go\s+die|murder|threat|nobody\s+wants\s+you\s+alive)\b/i,
   /\b(n+[\W_]*i+[\W_]*g+[\W_]*g+\w*|f+[\W_]*a+[\W_]*g+[\W_]*g?\w*|r+[\W_]*e+[\W_]*t+[\W_]*a+[\W_]*r+[\W_]*d+\w*)\b/i,
   /\b(hate\s+you|shut\s+the\s+f|scam\s+link|click\s+here\s+free\s+money)\b/i,
   /\b(madarchod|bhenchod|chutiya|harami|kamina|bc\s+mc|mc\s+bc|gaandu)\b/i,
@@ -120,10 +129,14 @@ async function callLLM(prompt, { maxTokens = 320, timeoutMs = 4500, kind = 'gene
         body: JSON.stringify(payload),
       });
       if (res.status === 429 || res.status >= 500) {
-        applyRetryAfter(res, 30_000);
+        applyRetryAfter(res, kind, 30_000);
+        console.warn(`[llm] ${provider.name} HTTP ${res.status} (${kind})`);
         return null;
       }
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn(`[llm] ${provider.name} HTTP ${res.status} (${kind})`);
+        return null;
+      }
       const data = await res.json();
       return data?.choices?.[0]?.message?.content?.trim() || null;
     }
@@ -140,7 +153,7 @@ async function callLLM(prompt, { maxTokens = 320, timeoutMs = 4500, kind = 'gene
         }),
       });
       if (res.status === 429 || res.status >= 500) {
-        applyRetryAfter(res, 30_000);
+        applyRetryAfter(res, kind, 30_000);
         return null;
       }
       if (!res.ok) return null;
@@ -148,7 +161,8 @@ async function callLLM(prompt, { maxTokens = 320, timeoutMs = 4500, kind = 'gene
       return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
     }
   } catch {
-    cooldownUntil = Date.now() + 15_000;
+    if (kind === 'commentary') commentaryCooldownUntil = Date.now() + 20_000;
+    else cooldownUntil = Date.now() + 15_000;
     return null;
   }
   return null;
@@ -220,7 +234,8 @@ async function generateCommentary(ball) {
     };
 
     const prompt = [
-      'Write ONE short exciting cricket commentary sentence (max 22 words).',
+      'Write ONE short, accurate cricket commentary sentence (max 22 words).',
+      'Match the tone strictly to the outcome (calm for dot ball/single, excited only for 4/6/W).',
       'Use ONLY the facts below. Do NOT invent shot direction, fielding positions, ball speed, weather, crowd reactions, or historical stats.',
       `Facts: ${JSON.stringify(factPayload)}`,
     ].join('\n');

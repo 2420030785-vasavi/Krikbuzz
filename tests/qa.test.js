@@ -48,6 +48,9 @@ test('answerFromFacts answers top scorer, run rate, wickets, boundaries, extras,
   const leader = answerFromFacts('Who leads the leaderboard?', ctx);
   assert.match(leader.answer, /Aanya/);
   assert.match(leader.answer, /23 points/);
+
+  // Ensure "based on strike rate" does NOT falsely match "on strike"
+  assert.equal(answerFromFacts('Which batter looks more aggressive based on strike rate?', ctx), null);
 });
 
 test('answerFromFacts refuses out-of-scope questions honestly', () => {

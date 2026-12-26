@@ -170,7 +170,7 @@ function answerFromFacts(question, { matchState, balls, leaderboard = [] }) {
   }
 
   // 6. Currently batting / bowling
-  if (/\b(who\s+is\s+batting|current\s+batter|at\s+the\s+crease|on\s+strike|striker)\b/i.test(qLower)) {
+  if (/\b(who\s+is\s+batting|current\s+batter|at\s+the\s+crease|on\s+strike(?!\s*rate)|striker)\b/i.test(qLower)) {
     const striker = matchState?.striker || card.lastBall?.batter;
     const nonStriker = matchState?.nonStriker || card.lastBall?.nonStriker;
     return {
