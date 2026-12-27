@@ -3,48 +3,35 @@
 ## System Diagram
 
 ```mermaid
-flowchart LR
-  subgraph Client["Mobile / Web Client"]
-    UI["HTML + CSS + JS (360px mobile-first)"]
-  end
+flowchart TD
+  UI[Mobile Browser]
+  API[REST API]
+  WS[WebSocket Hub]
+  SIM[Ball Simulator]
+  ENG[Match Engine]
+  QA[Ask the Match]
+  QUEUE[Commentary Batch Queue]
+  AI[AI Guardrails]
+  LLM[Groq AI]
+  DB[Supabase Postgres]
 
-  subgraph Server["Single Node.js Process (Express + ws)"]
-    API["REST API (/api/*)"]
-    WS["WebSocket Hub (/ws?matchId&since)"]
-    SIM["Ball Simulator (2.5s loop + admin /simulate)"]
-    ENG["Pure Match Engine (src/engine.js)"]
-    QA["Grounded Q&A Engine (src/qa.js)"]
-    Q["Viewer-Gated Batch Queue (<=6 balls / 15s)"]
-    AI["AI Guardrails & Separate Cooldowns (src/llm.js)"]
-    PRUNE["Retention Pruner (every 50 balls + startup)"]
-  end
-
-  subgraph Data["Persistent Storage"]
-    PG["PostgreSQL (Supabase) / SQLite Fallback"]
-  end
-
-  subgraph Ext["Optional External LLM"]
-    LLM["Groq (openai/gpt-oss-20b) / Gemini"]
-  end
-
-  UI -->|"REST + Bearer Token"| API
-  UI <-->|"WebSocket (replay + live)"| WS
+  UI -->|HTTP and Bearer token| API
+  UI -->|Reconnect with since| WS
+  WS -->|Replay and live balls| UI
   SIM --> ENG
   API --> ENG
-  SIM -->|"recordBall (tx)"| PG
-  SIM -->|"sync broadcast (<20ms)"| WS
-  SIM -->|"if viewers >= 1"| Q
-  Q -->|"1 batch call (JSON array)"| AI
-  SIM -.->|"every 50 balls"| PRUNE
-  PRUNE -->|"keep 2000 balls, 500 chat"| PG
-  AI -.->|"reasoning_effort=low + retry-after"| LLM
-  AI -.->|"per-ball commentary update"| PG
-  AI -.->|"commentary WS event"| WS
-  API --> PG
+  SIM -->|Save ball| DB
+  SIM -->|Broadcast ball| WS
+  SIM -->|When viewers active| QUEUE
+  QUEUE -->|Batched request| AI
+  API -->|Chat moderation| AI
   API --> QA
   QA --> ENG
-  QA -.->|"optional prose + number check"| AI
-  API -.->|"moderation (rules first, then AI)"| AI
+  QA -->|Optional phrasing| AI
+  AI -->|Fallback if limited| LLM
+  AI -->|Commentary update| DB
+  AI -->|Commentary event| WS
+  API --> DB
 ```
 
 ## Data Model
